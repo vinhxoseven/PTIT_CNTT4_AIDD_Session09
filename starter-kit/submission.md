@@ -1,9 +1,9 @@
 # PHIẾU NỘP BÀI – HACKATHON 01
 
 - **Mã đề:** 09
-- **Họ và tên:** (Điền họ tên của bạn)
-- **Lớp:** (Điền lớp của bạn)
-- **Link repository GitHub:** (Điền link repo GitHub sau khi push)
+- **Họ và tên:** Nguyễn Quang Vinh
+- **Lớp:** CNTT4
+- **Link repository GitHub:** https://github.com/vinhxoseven/PTIT_CNTT4_AIDD_Session09.git
 - **Hệ điều hành:** Windows
 - **Phiên bản Java, Node.js:** OpenJDK 17.0.18 (Temurin), Node.js v22.18.0
 
