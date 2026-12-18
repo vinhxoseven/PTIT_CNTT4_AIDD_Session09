@@ -2,8 +2,10 @@ package com.stockroom.service;
 
 import com.stockroom.dto.CreateIssueRequest;
 import com.stockroom.exception.ApiException;
+import com.stockroom.model.DeliveryType;
 import com.stockroom.model.IssueRequest;
 import com.stockroom.model.Material;
+import com.stockroom.model.MaterialCategory;
 import com.stockroom.model.QuantityIncreaseLog;
 import com.stockroom.model.RequestStatus;
 import com.stockroom.repository.IssueRequestRepository;
@@ -12,6 +14,8 @@ import com.stockroom.repository.QuantityIncreaseLogRepository;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.format.DateTimeParseException;
+import java.util.EnumMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.springframework.beans.factory.annotation.Value;
@@ -218,5 +222,103 @@ public class IssueRequestService {
 
     List<QuantityIncreaseLog> history = quantityIncreaseLogRepository.findByRequestIdOrderByIdAsc(requestId);
     return Map.of("request", saved, "fee", fee, "history", history);
+  }
+
+  public static int calculateHandlingFee(int subtotal) {
+    int floored = (int) (((subtotal * 2L) / 100L) / 1000L) * 1000;
+    return Math.max(10000, floored);
+  }
+
+  public static int calculateDeliveryFee(DeliveryType deliveryType, int subtotal) {
+    if (deliveryType == DeliveryType.PICKUP) {
+      return 0;
+    }
+    return subtotal >= 2_000_000 ? 0 : 30_000;
+  }
+
+  @Transactional
+  public IssueRequest issueRequest(Long requestId, String rawDeliveryType) {
+    if (rawDeliveryType == null || rawDeliveryType.isBlank()) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "deliveryType is required (PICKUP or DOOR)");
+    }
+    DeliveryType deliveryType;
+    try {
+      deliveryType = DeliveryType.valueOf(rawDeliveryType.trim().toUpperCase());
+    } catch (IllegalArgumentException ex) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "deliveryType must be PICKUP or DOOR");
+    }
+
+    IssueRequest request = findRequest(requestId);
+    if (request.getStatus() != RequestStatus.APPROVED) {
+      throw new ApiException(HttpStatus.CONFLICT, "Only APPROVED requests can be issued");
+    }
+    Material material = request.getMaterial();
+    if (request.getQuantity() > material.getStockQuantity()) {
+      throw new ApiException(HttpStatus.CONFLICT, "Not enough stock to issue this request");
+    }
+
+    int subtotal = request.getBaseAmount() + request.getAddedAmount();
+    int handlingFee = calculateHandlingFee(subtotal);
+    int deliveryFee = calculateDeliveryFee(deliveryType, subtotal);
+    int totalAmount = subtotal + handlingFee + deliveryFee;
+
+    material.setStockQuantity(material.getStockQuantity() - request.getQuantity());
+    materialRepository.save(material);
+
+    request.setDeliveryType(deliveryType);
+    request.setHandlingFee(handlingFee);
+    request.setDeliveryFee(deliveryFee);
+    request.setTotalAmount(totalAmount);
+    request.setStatus(RequestStatus.ISSUED);
+    request.setIssuedDate(getToday());
+    return issueRequestRepository.save(request);
+  }
+
+  public Map<String, Object> getMonthlyReport(String rawMonth) {
+    YearMonth targetMonth = parseStrictMonth(rawMonth, "month");
+    List<IssueRequest> issued = issueRequestRepository.findAllByOrderByIdAsc().stream()
+        .filter(r -> r.getStatus() == RequestStatus.ISSUED
+            && r.getIssuedDate() != null
+            && YearMonth.from(r.getIssuedDate()).equals(targetMonth))
+        .toList();
+
+    int totalQuantity = 0;
+    int totalBaseAndAdded = 0;
+    int totalHandlingFee = 0;
+    int totalDeliveryFee = 0;
+    int totalAmount = 0;
+    Map<MaterialCategory, Map<String, Object>> byCategory = new EnumMap<>(MaterialCategory.class);
+
+    for (IssueRequest r : issued) {
+      int subtotal = r.getBaseAmount() + r.getAddedAmount();
+      totalQuantity += r.getQuantity();
+      totalBaseAndAdded += subtotal;
+      totalHandlingFee += r.getHandlingFee();
+      totalDeliveryFee += r.getDeliveryFee();
+      totalAmount += r.getTotalAmount();
+
+      MaterialCategory cat = r.getMaterial().getCategory();
+      Map<String, Object> catStats = byCategory.computeIfAbsent(cat, k -> {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("requests", 0);
+        m.put("quantity", 0);
+        m.put("totalAmount", 0);
+        return m;
+      });
+      catStats.put("requests", (int) catStats.get("requests") + 1);
+      catStats.put("quantity", (int) catStats.get("quantity") + r.getQuantity());
+      catStats.put("totalAmount", (int) catStats.get("totalAmount") + r.getTotalAmount());
+    }
+
+    Map<String, Object> report = new LinkedHashMap<>();
+    report.put("month", targetMonth.toString());
+    report.put("totalRequests", issued.size());
+    report.put("totalQuantity", totalQuantity);
+    report.put("totalBaseAndAdded", totalBaseAndAdded);
+    report.put("totalHandlingFee", totalHandlingFee);
+    report.put("totalDeliveryFee", totalDeliveryFee);
+    report.put("totalAmount", totalAmount);
+    report.put("byCategory", byCategory);
+    return report;
   }
 }
